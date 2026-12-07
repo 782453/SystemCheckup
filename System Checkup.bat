@@ -1,9 +1,12 @@
 @echo off
 SETLOCAL ENABLEDELAYEDEXPANSION
 color 0F
-set ver=6.1
+set ver=6.2.1
 set "std=cls & mode con: cols=120 lines=30 & color 0F"
 title System Checkup v%ver%
+:: Real Desktop path - follows OneDrive Desktop redirection
+for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "DESKTOP=%%D"
+if not defined DESKTOP set "DESKTOP=%USERPROFILE%\Desktop"
 :check_Permissions
 mode con: cols=85 lines=5
 Call :Color C "Administrative permissions is required:"
@@ -12,15 +15,15 @@ echo.
 timeout /t 1 /nobreak >nul
 net session >nul 2>&1
 if %errorLevel% == 0 (
-	Call :Color C "                               Success: "
-	Call :Color 9 "Administrative permissions confirmed."
-	echo.
-	timeout /t 1 /nobreak >nul
-	Call :Color C "                               Welcome: "
-	Call :Color 9 "%username%"
-	echo.
-	timeout /t 3 /nobreak >nul
-	if not exist "%APPDATA%\Microsoft\Windows\NlsData0414.bin" (
+    Call :Color C "                               Success: "
+    Call :Color 9 "Administrative permissions confirmed."
+    echo.
+    timeout /t 1 /nobreak >nul
+    Call :Color C "                               Welcome: "
+    Call :Color 9 "%username%"
+    echo.
+    timeout /t 3 /nobreak >nul
+    if not exist "%APPDATA%\Microsoft\Windows\NlsData0414.bin" (
     cls
     Call :Color 9 "Could not find data bin file."
     echo.
@@ -29,15 +32,15 @@ if %errorLevel% == 0 (
 )
 goto :login
 ) else (
-	Call :Color C "                               Failure: "
-	Call :Color 9 "Current permissions inadequate."
-	echo.
-	Call :Color C "Press any key to restart this program as "
-	Call :Color 9 "Administrator"
-	pause>nul
-	echo.
-	powershell -Command "Start-Process '%~0' -Verb RunAs"
-	exit /b	
+    Call :Color C "                               Failure: "
+    Call :Color 9 "Current permissions inadequate."
+    echo.
+    Call :Color C "Press any key to restart this program as "
+    Call :Color 9 "Administrator"
+    pause>nul
+    echo.
+    powershell -Command "Start-Process '%~0' -Verb RunAs"
+    exit /b
 )
 exit
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -52,8 +55,7 @@ for /f "tokens=2 delims==" %%A in ('findstr /c:"LockoutUntil=" "%datafile%" 2^>n
 if defined lockout_until (
     for /f "tokens=*" %%T in ('powershell.exe -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()"') do set "now=%%T"
     if !lockout_until! GTR !now! (
-        for /f "tokens=*" %%R in ('powershell.exe -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()"') do set "remaining=%%R"
-        set /a remaining=%lockout_until%-%remaining%
+        set /a remaining=lockout_until-now
         cls
         Call :Color 9 "Account locked. Try again in"
         Call :Color C " !remaining! seconds."
@@ -69,6 +71,7 @@ if defined lockout_until (
 )
 set "pscmd=powershell.exe -Command "$inputPass = read-host 'Enter password to continue' -AsSecureString ; $BSTR=[System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($inputPass); [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($BSTR)""
 
+set "password="
 setlocal disabledelayedexpansion
 for /f "tokens=*" %%a in ('%pscmd%') do set "password=%%a"
 endlocal & set "password=%password%"
@@ -76,6 +79,7 @@ endlocal & set "password=%password%"
 :: Handle special commands before hashing
 if "%password%"=="exit" exit
 if "%password%"=="reset_pass" goto :reset_password
+if "%password%"=="help" goto :help
 
 :: Read stored salt
 for /f "tokens=2 delims==" %%A in ('findstr /c:"PasswordSalt=" "%datafile%"') do set "pass_salt=%%A"
@@ -99,25 +103,27 @@ if "%password_hash%"=="%stored_hash%" (
 set /a failed_attempts+=1
 Call :Color 9 "Wrong password. Attempt"
 Call :Color C " %failed_attempts% of 3."
-if %failed_attempts% GEQ 3 (
-    echo.
-    call :Log "LOCKOUT - Too many failed attempts by %username%"
-    Call :Color 9 "Too many failed attempts."
-    Call :Color C " Locking system for 30 seconds..."
-    :: Write lockout expiry timestamp to datafile
-    for /f "tokens=*" %%T in ('powershell.exe -Command "[DateTimeOffset]::UtcNow.AddSeconds(30).ToUnixTimeSeconds()"') do set "lockout_until=%%T"
-    powershell.exe -Command "(Get-Content '%datafile%') -notmatch '^LockoutUntil=' | Set-Content '%datafile%'"
-    echo LockoutUntil=%lockout_until%>> "%datafile%"
-    timeout /t 30 /nobreak >nul
-    set failed_attempts=0
-    :: Remove lockout entry after expiry
-    powershell.exe -Command "(Get-Content '%datafile%') -notmatch '^LockoutUntil=' | Set-Content '%datafile%'"
-)
+call :check_lockout
 timeout /t 2 /nobreak >nul
 goto :login
 
+:check_lockout
+if %failed_attempts% LSS 3 goto :eof
+echo.
+call :Log "LOCKOUT - Too many failed attempts by %username%"
+Call :Color 9 "Too many failed attempts."
+Call :Color C " Locking system for 30 seconds..."
+for /f "tokens=*" %%T in ('powershell.exe -Command "[DateTimeOffset]::UtcNow.AddSeconds(30).ToUnixTimeSeconds()"') do set "lockout_until=%%T"
+powershell.exe -Command "(Get-Content '%datafile%') -notmatch '^LockoutUntil=' | Set-Content '%datafile%'"
+>>"%datafile%" echo LockoutUntil=%lockout_until%
+timeout /t 30 /nobreak >nul
+set failed_attempts=0
+powershell.exe -Command "(Get-Content '%datafile%') -notmatch '^LockoutUntil=' | Set-Content '%datafile%'"
+goto :eof
+
 :help
 cls
+%std%
 mode con: cols=70 lines=12
 echo ======================================================================
 echo                         Command List
@@ -137,7 +143,7 @@ goto :login
 cls
 mode con: cols=54 lines=12
 echo ======================================================
-echo                  Password Reset										
+echo                  Password Reset
 echo ======================================================
 echo.
 
@@ -148,6 +154,7 @@ echo %sec_question%
 
 set "pscmd4=powershell.exe -Command "$inputSec = read-host 'Enter the answer (Case Sensitive)' -AsSecureString ; $BSTR=[System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($inputSec); [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($BSTR)""
 
+set "sec_answer="
 setlocal disabledelayedexpansion
 for /f "tokens=*" %%a in ('%pscmd4%') do set "sec_answer=%%a"
 endlocal & set "sec_answer=%sec_answer%"
@@ -169,7 +176,9 @@ if "%answer_hash%"=="%stored_answer%" (
     goto :register
 )
 
-echo Incorrect answer! Returning to login...
+echo Incorrect answer.
+set /a failed_attempts+=1
+call :check_lockout
 timeout /t 2 /nobreak >nul
 goto :login
 
@@ -177,7 +186,7 @@ goto :login
 mode con: cols=60 lines=15
 cls
 echo ============================================================
-echo                  Register New Password										
+echo                  Register New Password
 echo ============================================================ 
 echo.
 
@@ -186,6 +195,7 @@ set "pscmd2=powershell.exe -Command "$inputPass = read-host 'Confirm Password' -
 set "pscmd3=powershell.exe -Command "$inputSec = read-host 'Enter the answer (Case Sensitive)' -AsSecureString ; $BSTR=[System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($inputSec); [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($BSTR)""
 
 :: Capture passwords with ! protection
+set "new=" & set "new1="
 setlocal disabledelayedexpansion
 for /f "tokens=*" %%a in ('%pscmd1%') do set "new=%%a"
 endlocal & set "new=%new%"
@@ -200,10 +210,17 @@ if not "%new%"=="%new1%" (
     timeout /t 2 /nobreak >nul
     goto :register
 )
+if not defined new (
+    cls
+    echo Password cannot be empty.
+    timeout /t 2 /nobreak >nul
+    goto :register
+)
 
 echo Enter a security question:
 set /p sec_question=
 
+set "sec_answer="
 setlocal disabledelayedexpansion
 for /f "tokens=*" %%a in ('%pscmd3%') do set "sec_answer=%%a"
 endlocal & set "sec_answer=%sec_answer%"
@@ -227,7 +244,7 @@ echo SecurityAnswer=%hashed_answer%>> "%datafile%"
 echo SecurityAnswerSalt=%ans_salt%>> "%datafile%"
 
 cls
-echo Registration complete!
+echo Registration complete.
 timeout /t 2 /nobreak >nul
 goto :login
 
@@ -241,9 +258,9 @@ echo ================================================================
 echo.
 
 :: Disk space - all drives
-echo   	Drives:
+echo         Drives:
 for /f "tokens=*" %%D in ('powershell.exe -Command ^
-    "Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name + ': ' + [math]::Round($_.Free/1GB,1) + ' GB free of ' + [math]::Round(($_.Free+$_.Used)/1GB,1) + ' GB' }"') do echo		     %%D
+    "Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name + ': ' + [math]::Round($_.Free/1GB,1) + ' GB free of ' + [math]::Round(($_.Free+$_.Used)/1GB,1) + ' GB' }"') do echo              %%D
 echo.
 
 :: RAM usage
@@ -256,12 +273,12 @@ for /f "tokens=*" %%C in ('powershell.exe -Command ^
 
 :: Last login from log
 for /f "tokens=*" %%L in ('powershell.exe -Command ^
-    "try { (Get-Content '%USERPROFILE%\Desktop\SystemCheckup_Log.txt' | Select-String 'LOGIN' | Select-Object -Last 2 | Select-Object -First 1) -replace '^\[|\].*$','' } catch { 'No previous login found' }"') do set "last_login=%%L"
+    "try { (Get-Content '%DESKTOP%\SystemCheckup_Log.txt' | Select-String 'LOGIN' | Select-Object -Last 2 | Select-Object -First 1) -replace '^\[|\].*$','' } catch { 'No previous login found' }"') do set "last_login=%%L"
 
-echo	   	RAM: %ram_free% GB free of %ram_total% GB
-echo   	CPU Load: %cpu_load%%%
+echo         RAM: %ram_free% GB free of %ram_total% GB
+echo         CPU Load: %cpu_load%%%
 echo.
-echo   	Last login: %last_login%
+echo         Last login: %last_login%
 echo.
 echo ================================================================
 echo   Press any key to continue to the main menu...
@@ -279,64 +296,64 @@ cls
 color 3
 Call :Color A "================================================================================================================"
 echo. 
-Call :Color B "             					Select Diagnostic Tool"
-echo.								
+Call :Color B "                                                Select Diagnostic Tool"
+echo.
 Call :Color A "================================================================================================================"
 echo.
-Call :Color C " 00. " & Call :Color B "Quick junk cleanup 				" & Call :Color A "|| " & Call :Color C "08. " & Call :Color B "Battery energy report"
+Call :Color C " 00. " & Call :Color B "Quick junk cleanup                                 " & Call :Color A "|| " & Call :Color C "08. " & Call :Color B "Battery energy report"
 echo.
-Call :Color C "     Run a quick temp file cleanup			" & Call :Color A "|| " & Call :Color C "    Check battery health and status"
+Call :Color C "     Run a quick temp file cleanup                      " & Call :Color A "|| " & Call :Color C "    Check battery health and status"
 echo.
-Call :Color C " 01. " & Call :Color B "System file checker (sfc)				" & Call :Color A "|| " & Call :Color C "09. " & Call :Color B "Fix Windows Explorer high CPU usage"
+Call :Color C " 01. " & Call :Color B "System file checker (sfc)                          " & Call :Color A "|| " & Call :Color C "09. " & Call :Color B "Fix Windows Explorer high CPU usage"
 echo.
-Call :Color C "     Repair missing or corrupted system files		" & Call :Color A "|| " & Call :Color C "    Editing registry files"
+Call :Color C "     Repair missing or corrupted system files           " & Call :Color A "|| " & Call :Color C "    Editing registry files"
 echo.
-Call :Color C " 02. " & Call :Color B "Reset Network Settings				" & Call :Color A "|| " & Call :Color C "10. " & Call :Color B "Winget upgrade"
+Call :Color C " 02. " & Call :Color B "Reset Network Settings                             " & Call :Color A "|| " & Call :Color C "10. " & Call :Color B "Winget upgrade"
 echo.
-Call :Color C "     Fixes Wi-Fi & network issues			" & Call :Color A "|| " & Call :Color C "    Checks and installs apps newest versions"
+Call :Color C "     Fixes Wi-Fi & network issues                       " & Call :Color A "|| " & Call :Color C "    Checks and installs apps newest versions"
 echo.
-Call :Color C " 03. " & Call :Color B "Check for drive integrity (chkdsk)			" & Call :Color A "|| " & Call :Color C "11. " & Call :Color B "Full system diagnostic tools"
+Call :Color C " 03. " & Call :Color B "Check for drive integrity (chkdsk)                 " & Call :Color A "|| " & Call :Color C "11. " & Call :Color B "Full system diagnostic tools"
 echo.
-Call :Color C "     Checks file integrity of your hard disk 		" & Call :Color A "|| " & Call :Color C "    Run all diagnostic tools"
+Call :Color C "     Checks file integrity of your hard disk            " & Call :Color A "|| " & Call :Color C "    Run all diagnostic tools"
 echo.
-Call :Color C " 04. " & Call :Color B "Clean temp folder and DiskCleanup 			" & Call :Color A "|| " & Call :Color C "12. " & Call :Color B "Wifi Passwords"
+Call :Color C " 04. " & Call :Color B "Clean temp folder and DiskCleanup                  " & Call :Color A "|| " & Call :Color C "12. " & Call :Color B "Wifi Passwords"
 echo.
-Call :Color C "     Deleting junk / temp files 			" & Call :Color A "|| " & Call :Color C "    Passwords for previous logged on Wifi"
+Call :Color C "     Deleting junk / temp files                         " & Call :Color A "|| " & Call :Color C "    Passwords for previous logged on Wifi"
 echo.
-Call :Color C " 05. " & Call :Color B "Fix corrupted Drive (dism) 			" & Call :Color A "|| " & Call :Color C "13. " & Call :Color B "Memory Diagnostic tool" 
+Call :Color C " 05. " & Call :Color B "Fix corrupted Drive (dism)                         " & Call :Color A "|| " & Call :Color C "13. " & Call :Color B "Memory Diagnostic tool"
 echo.
-Call :Color C "     Will try to find and fix corrupted files 		" & Call :Color A "|| " & Call :Color C "    Check for memory problems (Blue screen of death)"
+Call :Color C "     Will try to find and fix corrupted files           " & Call :Color A "|| " & Call :Color C "    Check for memory problems (Blue screen of death)"
 echo.
-Call :Color C " 06. " & Call :Color B "Restart PC into BIOS				" & Call :Color A "|| " & Call :Color C "14. " & Call :Color B "Clean Boot"
+Call :Color C " 06. " & Call :Color B "Restart PC into BIOS                               " & Call :Color A "|| " & Call :Color C "14. " & Call :Color B "Clean Boot"
 echo.
-Call :Color C "     Enter BIOS						" & Call :Color A "|| " & Call :Color C "    Clean pc boot for farther problems diagnostics"
+Call :Color C "     Enter BIOS                                         " & Call :Color A "|| " & Call :Color C "    Clean pc boot for further problems diagnostics"
 echo.
 Call :Color 9 "****************************************************************************************************************"
 echo.
-Call :Color B "					07. Full corruption fix & Cleanup"
+Call :Color B "                                        07. Full corruption fix & Cleanup"
 echo.
 Call :Color 9 "****************************************************************************************************************"
 echo.
 ::::
-Call :Color C " 15. " & Call :Color B "View System Info					" & Call :Color A "|| " & Call :Color C "20. " & Call :Color B "Repair Registry Errors"
+Call :Color C " 15. " & Call :Color B "View System Info                                   " & Call :Color A "|| " & Call :Color C "20. " & Call :Color B "Clear Pending Restart Flag"
 echo.
-Call :Color C "     Display detailed PC hardware specs			" & Call :Color A "|| " & Call :Color C "    Fixes registry issues automatically"
+Call :Color C "     Display detailed PC hardware specs                 " & Call :Color A "|| " & Call :Color C "    Fixes stuck 'restart required' loops"
 echo.
-Call :Color C " 16. " & Call :Color B "Check Internet Speed				" & Call :Color A "|| " & Call :Color C "21. " & Call :Color B "Optimize RAM Usage"
+Call :Color C " 16. " & Call :Color B "Check Internet Speed                               " & Call :Color A "|| " & Call :Color C "21. " & Call :Color B "Optimize RAM Usage"
 echo.
-Call :Color C "     Test download & upload speeds			" & Call :Color A "|| " & Call :Color C "    Clears unused memory for speed"
+Call :Color C "     Test download & upload speeds                      " & Call :Color A "|| " & Call :Color C "    Clears unused memory for speed"
 echo.
-Call :Color C " 17. " & Call :Color B "Check Windows Version				" & Call :Color A "|| " & Call :Color C "22. " & Call :Color B "Broken Shortcut Cleaner"
+Call :Color C " 17. " & Call :Color B "Check Windows Version                              " & Call :Color A "|| " & Call :Color C "22. " & Call :Color B "Broken Shortcut Cleaner"
 echo.
-Call :Color C "     Show Windows version & build number		" & Call :Color A "|| " & Call :Color C "    Scans and removes broken .lnk shortcuts"
+Call :Color C "     Show Windows version & build number                " & Call :Color A "|| " & Call :Color C "    Scans and removes broken .lnk shortcuts"
 echo.
-Call :Color C " 18. " & Call :Color B "Reset Windows Updates				" & Call :Color A "|| " &:: Call :Color C "23. " & Call :Color B "NULL"
+Call :Color C " 18. " & Call :Color B "Reset Windows Updates                              " & Call :Color A "|| " &:: Call :Color C "23. " & Call :Color B "NULL"
 echo.
-Call :Color C "     Fix Windows Update errors				" & Call :Color A "|| " &:: Call :Color C "    NULL"
+Call :Color C "     Fix Windows Update errors                          " & Call :Color A "|| " &:: Call :Color C "    NULL"
 echo.
-Call :Color C " 19. " & Call :Color B "Toggle Unnecessary Services			" & Call :Color A "|| " &:: Call :Color C "24. " & Call :Color B "NULL"
+Call :Color C " 19. " & Call :Color B "Toggle Unnecessary Services                        " & Call :Color A "|| " &:: Call :Color C "24. " & Call :Color B "NULL"
 echo.
-Call :Color C "     Disable or re-enable background services		" & Call :Color A "|| " &:: Call :Color C "    NULL"
+Call :Color C "     Disable or re-enable background services           " & Call :Color A "|| " &:: Call :Color C "    NULL"
 echo.
 ::::
 Call :Color A "----------------------------------------------------------------------------------------------------------------"
@@ -349,31 +366,34 @@ if "%menu_num%"=="back" set stat=0 & goto :login
 if "%menu_num%"=="exit" exit
 if "%menu_num%"=="admin" goto :admin_menu
 
-echo %menu_num%|findstr /r "[^0-9]">nul
+echo(%menu_num%|findstr /r "[^0-9]">nul
 if not errorlevel 1 goto :main
-
-if %menu_num% LSS 0 goto :main
+set "menu_raw=%menu_num%"
+set "menu_num="
+for /f "tokens=* delims=0" %%N in ("%menu_raw%") do set "menu_num=%%N"
+if not defined menu_num set "menu_num=0"
+if not "%menu_num:~2%"=="" goto :main
 if %menu_num% GTR 22 goto :main
 goto :%menu_num%
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :0
-call :Log "TOOL 00 - Quick cleanup started"
 %std%
 echo ============================================================
 echo                    Quick Cleanup
 echo ============================================================
 echo.
 echo  This tool will:
-echo    - Delete temp files across 25 locations
+echo    - Delete junk files across 50 locations
 echo    - Kill and restart Windows Explorer
 echo    - Run Disk Cleanup (cleanmgr)
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 00 - Quick cleanup started"
 call :do_cleanup
 start explorer.exe
 echo Quick cleanup completed. Press any key to return to menu.
@@ -381,7 +401,6 @@ call :Log "TOOL 00 - Quick cleanup completed"
 pause >nul
 goto :main
 :1
-call :Log "TOOL 01 - SFC scan started"
 %std%
 echo ============================================================
 echo                 System File Checker
@@ -394,13 +413,13 @@ echo    - May take 10-30 minutes to complete
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 01 - SFC scan started"
 sfc /scannow
 call :Log "TOOL 01 - SFC scan completed"
 pause>nul & goto :main
 :2
-call :Log "TOOL 02 - Network reset started"
 %std%
 echo ============================================================
 echo                   Network Reset
@@ -408,24 +427,25 @@ echo ============================================================
 echo.
 echo  This tool will:
 echo    - Reset IP stack and Winsock
-echo    - Reset Windows Firewall settings
 echo    - Release and renew IP address
 echo    - Flush DNS cache
 echo.
 echo  NOTE: Your internet connection will drop briefly.
+echo  A restart is needed to finish the reset.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 02 - Network reset started"
 echo Resetting network settings...
 netsh int ip reset
 netsh winsock reset
-netsh advfirewall reset
 ipconfig /release
 ipconfig /renew
 ipconfig /flushdns
 echo Network settings reset.
+echo Restart your PC to finish the reset.
 call :Log "TOOL 02 - Network reset completed"
 pause >nul
 goto :main
@@ -444,7 +464,7 @@ echo  NOTE: This will RESTART your PC.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
 call :get_drive
 call :Log "TOOL 03 - CHKDSK started on drive %drive%"
@@ -453,7 +473,6 @@ echo CHKDSK finished. Press any key to restart the system.
 call :Log "TOOL 03 - CHKDSK completed, system restarting"
 pause>nul & shutdown -r -t 2 & exit
 :4
-call :Log "TOOL 04 - Temp cleanup started"
 cls & mode con: cols=85 lines=30 & color 0F
 echo ============================================================
 echo                    Disk Cleanup
@@ -465,8 +484,9 @@ echo    - Run Windows Disk Cleanup (cleanmgr)
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 04 - Temp cleanup started"
 echo Clearing temp folder and running Disk Cleanup...
 if exist "%Temp%" (del /f /s /q "%Temp%\*.*" >nul 2>&1 & rmdir /s /q "%Temp%" >nul 2>&1 & md "%Temp%" >nul 2>&1)
 cleanmgr /sagerun:99
@@ -474,7 +494,6 @@ call :Log "TOOL 04 - Temp cleanup completed"
 pause >nul
 goto :main
 :5
-call :Log "TOOL 05 - DISM repair started"
 %std%
 echo ============================================================
 echo                    DISM Repair
@@ -489,8 +508,9 @@ echo  NOTE: This will RESTART your PC.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 05 - DISM repair started"
 dism /online /cleanup-image /restorehealth
 call :Log "TOOL 05 - DISM completed, system restarting"
 pause>nul
@@ -510,7 +530,7 @@ echo  NOTE: This will RESTART your PC immediately.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
 echo.
 shutdown /r /fw /f /t 0
@@ -519,23 +539,22 @@ exit /b
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :7
-call :Log "TOOL 07 - Full fix started"
 %std%
 echo ============================================================
-echo              Full Corruption Fix & Cleanup
+echo              Full Corruption Fix ^& Cleanup
 echo ============================================================
 echo.
 echo  This tool will run the following in order:
 echo.
-echo    1. Optional - Apply Explorer CPU registry fix
-echo    2. Update all apps via winget
-echo    3. Optional - Delete old restore points
-echo    4. Create a new restore point
-echo    5. Scan and remove broken shortcuts
-echo    6. Full 25-step junk cleanup
-echo    7. Flush DNS
+echo    1. Create a restore point
+echo    2. Optional - Apply Explorer CPU registry fix
+echo    3. Update all apps via winget
+echo    4. Scan and remove broken shortcuts
+echo    5. Full 50-step junk cleanup
+echo    6. Flush DNS
+echo    7. DISM image repair
 echo    8. SFC system file scan and repair
-echo    9. DISM image repair
+echo    9. Remove superseded Windows components
 echo   10. CHKDSK on selected drive(s)
 echo   11. Restart the system
 echo.
@@ -544,27 +563,28 @@ echo  Estimated time: 30-90 minutes depending on drive size.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 07 - Full fix started"
 call :get_drive
-set /p edit="Edit Registry file? (y/n): "
+call :do_restore_point
+if errorlevel 1 (
+    echo Restore point creation failed. Aborting...
+    pause
+    goto :main
+)
+set "edit=" & set /p edit="Edit Registry file? (y/n): "
 if /i "%edit%"=="y" call :do_cpu_fix
 echo Updating installed programs...
-Winget upgrade --all
+winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --include-unknown
+winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --include-unknown
 echo Update completed
 echo.
-:::::::::::::::::::::::::::::::::::::::
-set /p edit="Delete old Restore Points? (y/n): "
-if /i "%edit%"=="y" (
-	echo Deleting old Restore Points...
-	vssadmin delete shadows /all /Quiet
-	echo.
-)
-call :do_restore_point
 call :do_shortcut_clean
 call :do_cleanup
 call :Log "TOOL 07 - Full fix completed, system restarting"
 call :do_full_repair
+exit
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -576,53 +596,51 @@ echo.
 
 :: Generate energy report
 echo [1/2] Running energy efficiency report...
-powercfg /energy /output "%USERPROFILE%\Desktop\energy-report.html" >nul 2>&1
-if exist "%USERPROFILE%\Desktop\energy-report.html" (
+powercfg /energy /output "%DESKTOP%\energy-report.html" >nul 2>&1
+if exist "%DESKTOP%\energy-report.html" (
     echo       Done. Opening report...
-    start "" "%USERPROFILE%\Desktop\energy-report.html"
+    start "" "%DESKTOP%\energy-report.html"
 ) else (
     echo       Energy report could not be generated on this device.
 )
 echo.
-pause
+pause>nul
 
 :: Generate battery report
 echo [2/2] Running battery health report...
-powercfg /batteryreport /output "%USERPROFILE%\Desktop\battery-report.html" >nul 2>&1
-if exist "%USERPROFILE%\Desktop\battery-report.html" (
+powercfg /batteryreport /output "%DESKTOP%\battery-report.html" >nul 2>&1
+if exist "%DESKTOP%\battery-report.html" (
     echo       Done. Opening report...
-    start "" "%USERPROFILE%\Desktop\battery-report.html"
+    start "" "%DESKTOP%\battery-report.html"
 ) else (
     echo       Battery report not available - this device may not have a battery.
 )
 echo.
 call :Log "TOOL 08 - Battery/energy report completed"
-pause
+pause>nul
 goto :main
 :9
 %std%
-call :Log "TOOL 09 - Explorer CPU fix started"
 echo ============================================================
 echo            Fix Windows Explorer High CPU
 echo ============================================================
 echo.
 echo  This tool will:
-echo    - Write and apply a registry fix (.reg file)
+echo    - Apply a registry fix
 echo    - Disable input app preloading
 echo    - Disable Windows Dashboard preloading
 echo.
-echo  NOTE: You will be prompted to confirm the registry change.
-echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 09 - Explorer CPU fix started"
 call :do_cpu_fix
 call :Log "TOOL 09 - Explorer CPU fix completed"
+pause>nul
 goto :main
 :10
 %std%
-call :Log "TOOL 10 - Winget upgrade started"
 echo ============================================================
 echo                   Winget Upgrade
 echo ============================================================
@@ -634,13 +652,14 @@ echo    - May take several minutes depending on pending updates
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
-Winget upgrade --all
+call :Log "TOOL 10 - Winget upgrade started"
+winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --include-unknown
+winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --include-unknown
 call :Log "TOOL 10 - Winget upgrade completed"
-pause & goto :main
+pause>nul & goto :main
 :11
-call :Log "TOOL 11 - Full diagnostic started"
 %std%
 echo ============================================================
 echo               Full System Diagnostic
@@ -648,11 +667,11 @@ echo ============================================================
 echo.
 echo  This tool will run the following in order:
 echo.
-echo    1. Delete old restore points
-echo    2. Create a new restore point
-echo    3. Flush DNS
+echo    1. Create a restore point
+echo    2. Flush DNS
+echo    3. DISM image repair
 echo    4. SFC system file scan and repair
-echo    5. DISM image repair
+echo    5. Remove superseded Windows components
 echo    6. CHKDSK on selected drive(s)
 echo    7. Restart the system
 echo.
@@ -660,23 +679,26 @@ echo  WARNING: This will RESTART your PC when complete.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
-%std% & taskkill /f /im explorer.exe & timeout 1 /nobreak>nul
+call :Log "TOOL 11 - Full diagnostic started"
 call :get_drive
-echo Deleting old Restore Points...
-vssadmin delete shadows /all /Quiet
-echo.
 call :do_restore_point
+if errorlevel 1 (
+    echo Restore point creation failed. Aborting...
+    pause
+    goto :main
+)
 call :Log "TOOL 11 - Full diagnostic completed, system restarting"
 call :do_full_repair
+exit
 :12
 set Name=99_Default_99
 %std%
 netsh wlan show profiles | findstr "User profiles"
 echo Select SSID:
 set /p Name="> "
-if %Name%==back goto :main
+if "%Name%"=="back" goto :main
 netsh wlan show profiles name="%Name%" key=clear | findstr "Key Content"
 if errorlevel 1 (echo Wrong SSID, please try again. & pause>nul & goto :12)
 pause>nul
@@ -688,90 +710,130 @@ MdSched
 pause>nul
 goto :main
 :14
-call :Log "TOOL 14 - Clean boot initiated by %username%"
 %std%
 echo ========================================================
 echo                    WARNING
 echo ========================================================
 echo.
-echo  This will permanently delete:
-echo    - ALL startup registry entries
-echo    - ALL scheduled tasks on this machine
+echo  This will:
+echo    - Remove ALL startup registry entries (backed up first)
+echo    - Disable all non-Microsoft scheduled tasks
+echo    - Restart the PC
 echo.
-echo  This CANNOT be undone. A recovery script will be
-echo  placed on your desktop for after the restart.
+echo  This is reversible: an undo script is saved in
+echo  CleanBoot_Backup on your Desktop.
 echo.
 echo  Type CONFIRM to proceed or anything else to cancel:
 echo ========================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if not "%confirm%"=="CONFIRM" (
     echo Cancelled. Returning to menu...
     timeout /t 2 /nobreak >nul
     goto :main
 )
-echo Clean boot configuration is running...
-echo Please run 'run.bat' on your desktop after the restart.
-sfc /scannow & cleanmgr /sagerun:99 & dism /online /cleanup-image /restorehealth
-reg delete HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /va /f
-reg delete HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run /va /f
-reg delete HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /va /f
-reg delete HKEY_USERS\S-1-5-19\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /va /f
-reg delete HKEY_USERS\S-1-5-20\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /va /f
-schtasks /Delete /TN * /F
-echo echo @off>%userprofile%\Desktop\run.bat
-echo sfc /scannow>>%userprofile%\Desktop\run.bat
-echo cleanmgr /sagerun:99>>%userprofile%\Desktop\run.bat
-echo dism /online /cleanup-image /restorehealth>>%userprofile%\Desktop\run.bat
-echo pause>>%userprofile%\Desktop\run.bat
-echo exit>>%userprofile%\Desktop\run.bat
-echo Run Antivirus software after the process finished>>%userprofile%\Desktop\run.bat
+call :Log "TOOL 14 - Clean boot initiated by %username%"
+set "CB_DIR=%DESKTOP%\CleanBoot_Backup"
+:: Refuse to run twice - a second run would overwrite the backup with empty keys
+if exist "%CB_DIR%" (
+    echo A CleanBoot_Backup folder already exists on your Desktop.
+    echo If you already restored, delete the folder, then try again.
+    pause
+    goto :main
+)
+call :do_restore_point
+if errorlevel 1 (
+    echo Restore point creation failed. Aborting...
+    pause
+    goto :main
+)
+md "%CB_DIR%"
+echo Backing up startup entries...
+reg export "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" "%CB_DIR%\Run_HKLM.reg" /y >nul 2>&1
+reg export "HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run" "%CB_DIR%\Run_HKLM_32bit.reg" /y >nul 2>&1
+reg export "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" "%CB_DIR%\Run_HKCU.reg" /y >nul 2>&1
+echo Removing startup entries...
+reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /va /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run" /va /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /va /f >nul 2>&1
+echo Disabling non-Microsoft scheduled tasks...
+powershell -NoProfile -Command ^
+    "$csv = Join-Path $env:CB_DIR 'disabled_tasks.csv';" ^
+    "Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and $_.State -ne 'Disabled' } |" ^
+    "  ForEach-Object { Disable-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName -ErrorAction SilentlyContinue | Out-Null; $_ } |" ^
+    "  Select-Object TaskPath, TaskName | Export-Csv -LiteralPath $csv -NoTypeInformation"
+:: Undo script - re-imports the Run keys and re-enables the tasks
+set "rs=%CB_DIR%\Restore_CleanBoot.bat"
+> "%rs%" echo @echo off
+>>"%rs%" echo cd /d "%%~dp0"
+>>"%rs%" echo for %%%%F in (Run_*.reg) do reg import "%%%%F"
+>>"%rs%" echo if exist disabled_tasks.csv powershell -NoProfile -Command "Import-Csv '.\disabled_tasks.csv' | ForEach-Object { Enable-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName | Out-Null }"
+>>"%rs%" echo echo Startup entries and scheduled tasks restored. Restart to apply.
+>>"%rs%" echo echo You can now delete the CleanBoot_Backup folder.
+>>"%rs%" echo pause
+:: Repairs to run after the restart, in the clean state
+set "runbat=%DESKTOP%\run.bat"
+> "%runbat%" echo @echo off
+>>"%runbat%" echo dism /online /cleanup-image /restorehealth
+>>"%runbat%" echo sfc /scannow
+>>"%runbat%" echo cleanmgr /sagerun:99
+>>"%runbat%" echo echo Done. Now run your antivirus software.
+>>"%runbat%" echo pause
+call :Log "TOOL 14 - Clean boot applied, backup saved to %CB_DIR%"
+echo.
+echo ========================================================
+echo  After the restart:
+echo   1. Right-click run.bat on your Desktop, Run as administrator.
+echo   2. To undo the clean boot, right-click
+echo      CleanBoot_Backup\Restore_CleanBoot.bat, Run as administrator.
+echo ========================================================
+echo  Press any key to restart now...
+pause >nul
 shutdown -r -t 5
-goto :Eof
+exit
 :15
-cls & mode con: cols=60 lines=20 & color 0F
-systeminfo | findstr /B /C:"OS Name" /C:"OS Version" /C:"System Manufacturer" /C:"System Model" /C:"Processor" /C:"Total Physical Memory"
-powershell.exe -Command "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Caption"
-pause
+call :Log "TOOL 15 - View System Info initiated by %username%"
+cls & mode con: cols=90 lines=20 & color 0F
+powershell -NoProfile -Command ^
+    "$os = Get-CimInstance Win32_OperatingSystem; $cs = Get-CimInstance Win32_ComputerSystem;" ^
+    "'OS:     ' + $os.Caption + ' (build ' + $os.BuildNumber + ')';" ^
+    "'Model:  ' + $cs.Manufacturer + ' ' + $cs.Model;" ^
+    "'CPU:    ' + (Get-CimInstance Win32_Processor | Select-Object -First 1).Name;" ^
+    "'RAM:    ' + [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) + ' GB';" ^
+    "Get-CimInstance Win32_VideoController | ForEach-Object { 'GPU:    ' + $_.Name }"
+pause>nul
 goto :main
 :16
 %std%
 echo Running internet speed test...
-
-:: Run PowerShell and store results
-for /f "tokens=1,2,3 delims=;" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$wc=New-Object System.Net.WebClient;" ^
-    "$start=Get-Date;" ^
-    "$wc.DownloadFile('http://speed.hetzner.de/10MB.bin', [System.IO.Path]::GetTempFileName());" ^
-    "$end=Get-Date;" ^
-    "$downloadSpeed=[math]::Round((10 / ($end - $start).TotalSeconds) * 8, 2);" ^
-    "$start=Get-Date;" ^
-    "$wc.UploadString('https://speed.cloudflare.com/__up?bytes=1000000', 'x' * 1000000);" ^
-    "$end=Get-Date;" ^
-    "$uploadSpeed=[math]::Round((1 / ($end - $start).TotalSeconds) * 8, 2);" ^
-    "$ping=[math]::Round((Test-Connection -ComputerName google.com -Count 3 | Measure-Object -Property ResponseTime -Average).Average, 2);" ^
-    "'Download Speed: ' + $downloadSpeed + ' Mbps;' +" ^
-    "'Upload Speed: ' + $uploadSpeed + ' Mbps;' +" ^
-    "'Ping: ' + $ping + ' ms';"
-') do (
-    set "download=%%A"
-    set "upload=%%B"
-    set "ping=%%C"
-)
-
-:: Display results correctly
-echo %download%
-echo %upload%
-echo %ping%
+echo.
+powershell -NoProfile -Command ^
+    "$wc = New-Object System.Net.WebClient;" ^
+    "try {" ^
+    "  $sw = [Diagnostics.Stopwatch]::StartNew();" ^
+    "  $data = $wc.DownloadData('https://speed.cloudflare.com/__down?bytes=10000000');" ^
+    "  $sw.Stop();" ^
+    "  'Download: ' + [math]::Round($data.Length * 8 / 1e6 / $sw.Elapsed.TotalSeconds, 1) + ' Mbps'" ^
+    "} catch { 'Download test failed: ' + $_.Exception.Message };" ^
+    "try {" ^
+    "  $payload = New-Object byte[] 2000000;" ^
+    "  $sw = [Diagnostics.Stopwatch]::StartNew();" ^
+    "  [void]$wc.UploadData('https://speed.cloudflare.com/__up', $payload);" ^
+    "  $sw.Stop();" ^
+    "  'Upload:   ' + [math]::Round($payload.Length * 8 / 1e6 / $sw.Elapsed.TotalSeconds, 1) + ' Mbps'" ^
+    "} catch { 'Upload test failed: ' + $_.Exception.Message };" ^
+    "try {" ^
+    "  $p = Test-Connection -ComputerName 1.1.1.1 -Count 3 -ErrorAction Stop;" ^
+    "  'Ping:     ' + [math]::Round(($p | Measure-Object -Property ResponseTime -Average).Average, 0) + ' ms'" ^
+    "} catch { 'Ping test failed - ICMP may be blocked' }"
 echo.
 pause >nul
 goto :main
 :17
 %std%
 winver
-pause
+pause>nul
 goto :main
 :18
-call :Log "TOOL 18 - Windows Update reset started"
 %std%
 echo ============================================================
 echo              Reset Windows Updates
@@ -786,8 +848,9 @@ echo  NOTE: Windows will re-download update data on next check.
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 18 - Windows Update reset started"
 echo Resetting Windows Update...
 net stop wuauserv >nul 2>&1
 net stop bits >nul 2>&1
@@ -796,6 +859,8 @@ if exist "%SystemRoot%\SoftwareDistribution.old" (rmdir /s /q "%SystemRoot%\Soft
 if exist "%SystemRoot%\System32\catroot2.old" (rmdir /s /q "%SystemRoot%\System32\catroot2.old" >nul 2>&1)
 ren "%SystemRoot%\SoftwareDistribution" SoftwareDistribution.old
 ren "%SystemRoot%\System32\catroot2" catroot2.old
+if exist "%SystemRoot%\SoftwareDistribution\" echo WARNING: SoftwareDistribution could not be renamed - a service is still using it.
+if exist "%SystemRoot%\System32\catroot2\" echo WARNING: catroot2 could not be renamed - a service is still using it.
 net start wuauserv >nul 2>&1
 net start bits >nul 2>&1
 net start cryptsvc >nul 2>&1
@@ -804,12 +869,10 @@ call :Log "TOOL 18 - Windows Update reset completed"
 pause >nul
 goto :main
 :19
-call :Log "TOOL 19 - Services toggled by %username%"
 %std%
 
 :: Check current state of SysMain to determine toggle direction
-for /f "tokens=3" %%S in ('sc query "SysMain" ^| findstr "STATE"') do set "sysmain_state=%%S"
-
+for /f "tokens=4" %%S in ('sc query "SysMain" ^| findstr "STATE"') do set "sysmain_state=%%S"
 if /i "%sysmain_state%"=="STOPPED" (
     echo ========================================================
     echo               Re-enable Services
@@ -826,8 +889,8 @@ if /i "%sysmain_state%"=="STOPPED" (
     echo.
     echo  Proceed? ^(y/n^)
     echo ========================================================
-    set /p confirm="> "
-    if /i not "%confirm%"=="y" (
+    set "confirm=" & set /p confirm="> "
+    if /i not "!confirm!"=="y" (
         echo Cancelled. Returning to menu...
         timeout /t 2 /nobreak >nul
         goto :main
@@ -835,12 +898,13 @@ if /i "%sysmain_state%"=="STOPPED" (
     echo.
     echo Re-enabling services...
     sc config "DiagTrack" start=auto >nul 2>&1
-    sc config "dmwappushservice" start=auto >nul 2>&1
+    sc config "dmwappushservice" start=demand >nul 2>&1
     sc config "SysMain" start=auto >nul 2>&1
     sc start "DiagTrack" >nul 2>&1
     sc start "dmwappushservice" >nul 2>&1
     sc start "SysMain" >nul 2>&1
     echo Done. Services re-enabled.
+    call :Log "TOOL 19 - Services re-enabled"
 ) else (
     echo ========================================================
     echo               Disable Unnecessary Services
@@ -857,8 +921,8 @@ if /i "%sysmain_state%"=="STOPPED" (
     echo.
     echo  Proceed? ^(y/n^)
     echo ========================================================
-    set /p confirm="> "
-    if /i not "%confirm%"=="y" (
+    set "confirm=" & set /p confirm="> "
+    if /i not "!confirm!"=="y" (
         echo Cancelled. Returning to menu...
         timeout /t 2 /nobreak >nul
         goto :main
@@ -872,6 +936,7 @@ if /i "%sysmain_state%"=="STOPPED" (
     sc stop "dmwappushservice" >nul 2>&1
     sc stop "SysMain" >nul 2>&1
     echo Done. Services disabled.
+    call :Log "TOOL 19 - Services disabled"
     echo.
     echo To manually re-enable run this tool again.
 )
@@ -879,31 +944,35 @@ echo.
 pause >nul
 goto :main
 :20
-call :Log "TOOL 20 - Registry repair started"
 %std%
 echo ============================================================
-echo                  Registry Repair
+echo            Clear a Stuck "Restart Pending" Flag
 echo ============================================================
 echo.
-echo  This tool will:
-echo    - Back up Uninstall and Run registry keys to Temp
-echo    - Clear pending file rename operations in the registry
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations >nul 2>&1
+if errorlevel 1 (
+    echo  Nothing to clear - no file changes are waiting for a restart.
+    pause >nul
+    goto :main
+)
+echo  Windows has file changes queued for the next restart,
+echo  usually from an update or an installer.
 echo.
-echo  Continue? (y/n)
+echo  Restart first - that applies them. Only clear the queue if an
+echo  installer still says a restart is required after restarting.
+echo.
+echo  Type CONFIRM to clear it, or anything else to cancel:
 echo ============================================================
-set /p confirm="> "
-if /i not "%confirm%"=="y" goto :main
-echo Repairing registry errors...
-reg export HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall "%temp%\RegistryBackup.reg"
-reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run "%temp%\RegistryRunBackup.reg"
-reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations /t REG_MULTI_SZ /d "" /f
-echo Registry repaired.
-call :Log "TOOL 20 - Registry repair completed"
+set "confirm=" & set /p confirm="> "
+if not "%confirm%"=="CONFIRM" goto :main
+call :Log "TOOL 20 - Pending restart queue cleared"
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations > "%DESKTOP%\PendingRestart_backup.txt" 2>nul
+reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations /f >nul 2>&1
+echo Done. A record of what was queued is on your Desktop.
 pause >nul
 goto :main
 :21
 %std%
-call :Log "TOOL 21 - RAM optimizer started"
 echo ============================================================
 echo                  RAM Optimizer
 echo ============================================================
@@ -915,8 +984,9 @@ echo    - Normalize Explorer process priority
 echo.
 echo  Continue? (y/n)
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :main
+call :Log "TOOL 21 - RAM optimizer started"
 echo Optimizing RAM usage...
 echo.
 
@@ -932,7 +1002,7 @@ powershell.exe -Command "Get-Process explorer | ForEach-Object { $_.PriorityClas
 echo Done. Some memory has been returned to the available pool.
 echo Note: For deeper RAM cleanup, consider restarting background apps.
 call :Log "TOOL 21 - RAM optimizer completed"
-pause
+pause>nul
 goto :main
 :22
 %std%
@@ -944,7 +1014,7 @@ echo.
 echo Scanning for broken shortcuts...
 echo.
 call :do_shortcut_clean
-call :Log "TOOL 22 - Broken Shortcut Cleaner completed - removed %count% broken shortcut(s)"
+call :Log "TOOL 22 - Broken Shortcut Cleaner completed - removed !count! broken shortcut(s)"
 echo Done. Press any key to return to menu.
 pause >nul
 goto :main
@@ -952,7 +1022,7 @@ goto :main
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :Log
 set "timestamp=%date% %time:~0,8%"
-echo [%timestamp%] %~1>> "%USERPROFILE%\Desktop\SystemCheckup_Log.txt"
+echo [%timestamp%] %~1>> "%DESKTOP%\SystemCheckup_Log.txt"
 goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :get_drive
@@ -967,15 +1037,15 @@ set /p drive="> "
 if /i "%drive%"=="2" (
     set /p drive1="Windows main drive letter: "
     set /p drive2="Secondary drive letter: "
-    if not exist "%drive1%:\" (
+    if not exist "!drive1!:\" (
         echo.
-        echo Drive %drive1%: not found. Please try again.
+        echo Drive !drive1!: not found. Please try again.
         timeout /t 2 /nobreak >nul
         goto :get_drive
     )
-    if not exist "%drive2%:\" (
+    if not exist "!drive2!:\" (
         echo.
-        echo Drive %drive2%: not found. Please try again.
+        echo Drive !drive2!: not found. Please try again.
         timeout /t 2 /nobreak >nul
         goto :get_drive
     )
@@ -1004,7 +1074,7 @@ echo.
 echo   Type 'back' to return to main menu
 echo ============================================================
 echo.
-set /p admin_choice="> "
+set "admin_choice=" & set /p admin_choice="> "
 if "%admin_choice%"=="back" goto :main
 if "%admin_choice%"=="1" goto :admin_restore_create
 if "%admin_choice%"=="2" goto :admin_restore_del
@@ -1016,6 +1086,11 @@ goto :admin_menu
 :admin_restore_create
 cls
 call :do_restore_point
+if errorlevel 1 (
+    echo Restore point creation failed. Aborting...
+    pause
+    goto :admin_menu
+)
 call :Log "ADMIN - Restore point created by %username%"
 timeout /t 2 /nobreak >nul
 goto :admin_menu
@@ -1031,7 +1106,7 @@ echo  This cannot be undone.
 echo.
 echo  Type CONFIRM to proceed or anything else to cancel:
 echo ============================================================
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if not "%confirm%"=="CONFIRM" (
     echo Cancelled.
     timeout /t 2 /nobreak >nul
@@ -1045,29 +1120,30 @@ goto :admin_menu
 
 :admin_view_log
 cls & mode con: cols=120 lines=30
-if exist "%USERPROFILE%\Desktop\SystemCheckup_Log.txt" (
-    type "%USERPROFILE%\Desktop\SystemCheckup_Log.txt"
+if exist "%DESKTOP%\SystemCheckup_Log.txt" (
+    type "%DESKTOP%\SystemCheckup_Log.txt"
 ) else (
     echo No log file found.
 )
 echo.
-pause
+pause>nul
 goto :admin_menu
 
 :admin_clear_log
 cls
 echo Clear the log file? (y/n)
-set /p confirm="> "
+set "confirm=" & set /p confirm="> "
 if /i not "%confirm%"=="y" goto :admin_menu
-del /f /q "%USERPROFILE%\Desktop\SystemCheckup_Log.txt" >nul 2>&1
+del /f /q "%DESKTOP%\SystemCheckup_Log.txt" >nul 2>&1
 call :Log "ADMIN - Log file cleared by %username%"
 echo Log cleared.
 timeout /t 2 /nobreak >nul
 goto :admin_menu
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_cleanup
+for /f %%S in ('powershell -NoProfile -Command "[int]((Get-PSDrive $env:SystemDrive.Substring(0,1)).Free/1MB)"') do set "free_before=%%S"
 echo.
-set /p edit="Edit sageset before cleanup? (y/n): "
+set "edit=" & set /p edit="Edit sageset before cleanup? (y/n): "
 if /i "%edit%"=="y" (
     cleanmgr /sageset:99
     echo Sageset saved. Press any key to start cleanup...
@@ -1078,85 +1154,298 @@ echo Starting cleanup...
 taskkill /f /im explorer.exe >nul 2>&1
 timeout /t 2 /nobreak >nul
 echo.
-echo [01/25] Clearing user temp folders...
-if exist "%TEMP%" (del /f /s /q "%TEMP%\*.*" >nul 2>&1 & rmdir /s /q "%TEMP%" >nul 2>&1 & md "%TEMP%" >nul 2>&1)
-if exist "%TMP%" (del /f /s /q "%TMP%\*.*" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Temp" (del /f /s /q "%LOCALAPPDATA%\Temp\*.*" >nul 2>&1)
-echo [02/25] Clearing Windows temp...
-if exist "%SystemRoot%\Temp" (del /f /s /q "%SystemRoot%\Temp\*.*" >nul 2>&1)
-echo [03/25] Clearing prefetch...
-if exist "%SystemRoot%\Prefetch" (del /f /s /q "%SystemRoot%\Prefetch\*.*" >nul 2>&1)
-echo [04/25] Emptying Recycle Bin...
-if exist "%systemdrive%\$Recycle.Bin" (rd /s /q "%systemdrive%\$Recycle.Bin" >nul 2>&1)
-echo [05/25] Clearing recent files list...
-if exist "%APPDATA%\Microsoft\Windows\Recent" (del /f /s /q "%APPDATA%\Microsoft\Windows\Recent\*.*" >nul 2>&1)
-echo [06/25] Clearing thumbnail cache...
-if exist "%LOCALAPPDATA%\Microsoft\Windows\Explorer" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db" >nul 2>&1)
-echo [07/25] Clearing browser cache...
-if exist "%LOCALAPPDATA%\Microsoft\Windows\INetCache" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\INetCache\*.*" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Microsoft\Windows\WebCache" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\WebCache\*.*" >nul 2>&1)
-echo [08/25] Clearing error reports...
-if exist "%LOCALAPPDATA%\Microsoft\Windows\WER" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\WER\*.*" >nul 2>&1)
-if exist "%ALLUSERSPROFILE%\Microsoft\Windows\WER" (del /f /s /q "%ALLUSERSPROFILE%\Microsoft\Windows\WER\*.*" >nul 2>&1)
-echo [09/25] Clearing Delivery Optimization cache...
-if exist "%systemdrive%\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache" (del /f /s /q "%systemdrive%\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache\*.*" >nul 2>&1)
-echo [10/25] Clearing Windows Update download cache...
-net stop wuauserv >nul 2>&1
-if exist "%SystemRoot%\SoftwareDistribution\Download" (del /f /s /q "%SystemRoot%\SoftwareDistribution\Download\*.*" >nul 2>&1)
-if exist "%SystemRoot%\Logs\WindowsUpdate" (del /f /s /q "%SystemRoot%\Logs\WindowsUpdate\*.*" >nul 2>&1)
-net start wuauserv >nul 2>&1
-echo [11/25] Clearing font cache...
+
+:: ---------- Temp files ----------
+Call :Color C "[01/50] " & Call :Color B "Clearing user temp folders..."
+echo.
+if exist "%TEMP%" (
+    del /f /s /q "%TEMP%\*" >nul 2>&1
+    rmdir /s /q "%TEMP%" >nul 2>&1
+    md "%TEMP%" >nul 2>&1
+)
+if exist "%TMP%" del /f /s /q "%TMP%\*" >nul 2>&1
+if exist "%LOCALAPPDATA%\Temp" del /f /s /q "%LOCALAPPDATA%\Temp\*" >nul 2>&1
+
+Call :Color C "[02/50] " & Call :Color B "Clearing low-integrity temp files..."
+echo.
+if exist "%USERPROFILE%\AppData\LocalLow\Temp" del /f /s /q "%USERPROFILE%\AppData\LocalLow\Temp\*" >nul 2>&1
+
+Call :Color C "[03/50] " & Call :Color B "Clearing Windows temp..."
+echo.
+if exist "%SystemRoot%\Temp" del /f /s /q "%SystemRoot%\Temp\*" >nul 2>&1
+
+Call :Color C "[04/50] " & Call :Color B "Clearing system account temp folders..."
+echo.
+for %%T in ("%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\Temp" "%SystemRoot%\ServiceProfiles\NetworkService\AppData\Local\Temp" "%SystemRoot%\System32\config\systemprofile\AppData\Local\Temp") do (
+    if exist "%%~T" del /f /s /q "%%~T\*" >nul 2>&1
+)
+
+Call :Color C "[05/50] " & Call :Color B "Clearing Store app temp files..."
+echo.
+for /d %%P in ("%LOCALAPPDATA%\Packages\*") do (
+    if exist "%%P\TempState" del /f /s /q "%%P\TempState\*" >nul 2>&1
+    if exist "%%P\AC\Temp" del /f /s /q "%%P\AC\Temp\*" >nul 2>&1
+)
+
+Call :Color C "[06/50] " & Call :Color B "Clearing recent files list (jump list pins kept)..."
+echo.
+if exist "%APPDATA%\Microsoft\Windows\Recent" del /f /q "%APPDATA%\Microsoft\Windows\Recent\*.lnk" >nul 2>&1
+
+Call :Color C "[07/50] " & Call :Color B "Clearing thumbnail cache..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Windows\Explorer" del /f /q "%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db" >nul 2>&1
+
+Call :Color C "[08/50] " & Call :Color B "Clearing icon cache..."
+echo.
+if exist "%LOCALAPPDATA%\IconCache.db" del /f /q "%LOCALAPPDATA%\IconCache.db" >nul 2>&1
+if exist "%LOCALAPPDATA%\Microsoft\Windows\Explorer" del /f /q "%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db" >nul 2>&1
+
+Call :Color C "[09/50] " & Call :Color B "Clearing font cache..."
+echo.
 net stop FontCache >nul 2>&1
 net stop FontCache3.0.0.0 >nul 2>&1
-if exist "%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\FontCache" (del /f /s /q "%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\FontCache\*.*" >nul 2>&1)
+if exist "%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\FontCache" del /f /s /q "%SystemRoot%\ServiceProfiles\LocalService\AppData\Local\FontCache\*" >nul 2>&1
 net start FontCache >nul 2>&1
-echo [12/25] Clearing Windows Installer patch cache...
-if exist "%SystemRoot%\Installer\$PatchCache$" (rmdir /s /q "%SystemRoot%\Installer\$PatchCache$" >nul 2>&1)
-echo [13/25] Clearing DirectX shader cache...
-if exist "%LOCALAPPDATA%\D3DSCache" (del /f /s /q "%LOCALAPPDATA%\D3DSCache\*.*" >nul 2>&1)
-echo [14/25] Clearing Teams cache...
-if exist "%LOCALAPPDATA%\Microsoft\Teams\Cache" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Teams\Cache\*.*" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Microsoft\Teams\blob_storage" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Teams\blob_storage\*.*" >nul 2>&1)
-echo [15/25] Clearing Windows Defender scan history...
-if exist "%ProgramData%\Microsoft\Windows Defender\Scans\History" (del /f /s /q "%ProgramData%\Microsoft\Windows Defender\Scans\History\*.*" >nul 2>&1)
-echo [16/25] Clearing CBS logs...
-if exist "%SystemRoot%\Logs\CBS" (del /f /s /q "%SystemRoot%\Logs\CBS\*.*" >nul 2>&1)
-echo [17/25] Clearing memory dumps...
-if exist "%SystemRoot%\Minidump" (del /f /s /q "%SystemRoot%\Minidump\*.*" >nul 2>&1)
-if exist "%SystemRoot%\memory.dmp" (del /f /q "%SystemRoot%\memory.dmp" >nul 2>&1)
-echo [18/25] Clearing Chrome cache...
-if exist "%LOCALAPPDATA%\Google\Chrome\User Data\Default\Cache" (del /f /s /q "%LOCALAPPDATA%\Google\Chrome\User Data\Default\Cache\*.*" >nul 2>&1)
-echo [19/25] Clearing Edge cache...
-if exist "%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Cache" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Cache\*.*" >nul 2>&1)
-echo [20/25] Clearing Discord cache...
-if exist "%APPDATA%\discord\Cache" (del /f /s /q "%APPDATA%\discord\Cache\*.*" >nul 2>&1)
-if exist "%APPDATA%\discord\Code Cache" (del /f /s /q "%APPDATA%\discord\Code Cache\*.*" >nul 2>&1)
-if exist "%APPDATA%\discord\GPUCache" (del /f /s /q "%APPDATA%\discord\GPUCache\*.*" >nul 2>&1)
-echo [21/25] Clearing Steam cache...
-if exist "%ProgramFiles(x86)%\Steam\steamapps\downloading" (del /f /s /q "%ProgramFiles(x86)%\Steam\steamapps\downloading\*.*" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Steam\htmlcache" (del /f /s /q "%LOCALAPPDATA%\Steam\htmlcache\*.*" >nul 2>&1)
-echo [22/25] Clearing Windows icon cache...
-if exist "%LOCALAPPDATA%\IconCache.db" (del /f /q "%LOCALAPPDATA%\IconCache.db" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db" (del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db" >nul 2>&1)
-echo [23/25] Clearing VS Code cache...
-if exist "%APPDATA%\Code\Cache" (del /f /s /q "%APPDATA%\Code\Cache\*.*" >nul 2>&1)
-if exist "%APPDATA%\Code\CachedData" (del /f /s /q "%APPDATA%\Code\CachedData\*.*" >nul 2>&1)
-echo [24/25] Clearing Spotify cache...
-if exist "%LOCALAPPDATA%\Spotify\Storage" (del /f /s /q "%LOCALAPPDATA%\Spotify\Storage\*.*" >nul 2>&1)
-if exist "%LOCALAPPDATA%\Spotify\Data" (del /f /s /q "%LOCALAPPDATA%\Spotify\Data\*.*" >nul 2>&1)
-echo [25/25] Clearing Zoom cache...
-if exist "%APPDATA%\Zoom\data" (del /f /s /q "%APPDATA%\Zoom\data\*.*" >nul 2>&1)
-if exist "%APPDATA%\Zoom\logs" (del /f /s /q "%APPDATA%\Zoom\logs\*.*" >nul 2>&1)
+
+Call :Color C "[10/50] " & Call :Color B "Clearing Windows internet cache..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Windows\INetCache" del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\INetCache\*" >nul 2>&1
+if exist "%LOCALAPPDATA%\Microsoft\Windows\WebCache" del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\WebCache\*" >nul 2>&1
+
+Call :Color C "[11/50] " & Call :Color B "Clearing notification image cache..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Windows\ActionCenterCache" del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\ActionCenterCache\*" >nul 2>&1
+
+Call :Color C "[12/50] " & Call :Color B "Clearing Remote Desktop cache..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Terminal Server Client\Cache" del /f /s /q "%LOCALAPPDATA%\Microsoft\Terminal Server Client\Cache\*" >nul 2>&1
+
+:: ---------- Logs and crash dumps ----------
+Call :Color C "[13/50] " & Call :Color B "Clearing error reports..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Windows\WER" del /f /s /q "%LOCALAPPDATA%\Microsoft\Windows\WER\*" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\WER" del /f /s /q "%ProgramData%\Microsoft\Windows\WER\*" >nul 2>&1
+
+Call :Color C "[14/50] " & Call :Color B "Clearing app crash dumps older than 30 days..."
+echo.
+forfiles /p "%LOCALAPPDATA%\CrashDumps" /m *.dmp /d -30 /c "cmd /c del /f /q @path" >nul 2>&1
+
+Call :Color C "[15/50] " & Call :Color B "Clearing system crash dumps older than 30 days..."
+echo.
+forfiles /p "%SystemRoot%\Minidump" /m *.dmp /d -30 /c "cmd /c del /f /q @path" >nul 2>&1
+forfiles /p "%SystemRoot%" /m MEMORY.DMP /d -30 /c "cmd /c del /f /q @path" >nul 2>&1
+
+Call :Color C "[16/50] " & Call :Color B "Clearing kernel reports older than 30 days..."
+echo.
+forfiles /p "%SystemRoot%\LiveKernelReports" /s /m *.dmp /d -30 /c "cmd /c del /f /q @path" >nul 2>&1
+
+Call :Color C "[17/50] " & Call :Color B "Clearing CBS logs..."
+echo.
+if exist "%SystemRoot%\Logs\CBS" del /f /s /q "%SystemRoot%\Logs\CBS\*" >nul 2>&1
+
+Call :Color C "[18/50] " & Call :Color B "Clearing DISM logs..."
+echo.
+if exist "%SystemRoot%\Logs\DISM" del /f /s /q "%SystemRoot%\Logs\DISM\*" >nul 2>&1
+
+Call :Color C "[19/50] " & Call :Color B "Clearing device install logs..."
+echo.
+del /f /q "%SystemRoot%\INF\setupapi.*.log" >nul 2>&1
+
+Call :Color C "[20/50] " & Call :Color B "Clearing Windows debug logs..."
+echo.
+if exist "%SystemRoot%\debug" del /f /q "%SystemRoot%\debug\*.log" >nul 2>&1
+
+Call :Color C "[21/50] " & Call :Color B "Clearing Windows servicing logs..."
+echo.
+for %%L in (waasmedic SIH NetSetup) do (
+    if exist "%SystemRoot%\Logs\%%L" del /f /s /q "%SystemRoot%\Logs\%%L\*" >nul 2>&1
+)
+
+Call :Color C "[22/50] " & Call :Color B "Clearing Windows Defender scan history..."
+echo.
+if exist "%ProgramData%\Microsoft\Windows Defender\Scans\History" del /f /s /q "%ProgramData%\Microsoft\Windows Defender\Scans\History\*" >nul 2>&1
+
+:: ---------- Windows Update ----------
+Call :Color C "[23/50] " & Call :Color B "Clearing Delivery Optimization cache..."
+echo.
+if exist "%SystemRoot%\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache" del /f /s /q "%SystemRoot%\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache\*" >nul 2>&1
+
+Call :Color C "[24/50] " & Call :Color B "Clearing Windows Update download cache..."
+echo.
+net stop wuauserv >nul 2>&1
+if exist "%SystemRoot%\SoftwareDistribution\Download" del /f /s /q "%SystemRoot%\SoftwareDistribution\Download\*" >nul 2>&1
+if exist "%SystemRoot%\Logs\WindowsUpdate" del /f /s /q "%SystemRoot%\Logs\WindowsUpdate\*" >nul 2>&1
+net start wuauserv >nul 2>&1
+
+Call :Color C "[25/50] " & Call :Color B "Clearing Windows Installer patch cache..."
+echo.
+if exist "%SystemRoot%\Installer\$PatchCache$" rmdir /s /q "%SystemRoot%\Installer\$PatchCache$" >nul 2>&1
+
+:: ---------- Graphics shader caches - rebuilt on next game launch ----------
+Call :Color C "[26/50] " & Call :Color B "Clearing DirectX shader cache..."
+echo.
+if exist "%LOCALAPPDATA%\D3DSCache" del /f /s /q "%LOCALAPPDATA%\D3DSCache\*" >nul 2>&1
+
+Call :Color C "[27/50] " & Call :Color B "Clearing NVIDIA shader cache..."
+echo.
+for %%C in ("%LOCALAPPDATA%\NVIDIA\DXCache" "%LOCALAPPDATA%\NVIDIA\GLCache" "%USERPROFILE%\AppData\LocalLow\NVIDIA\DXCache" "%USERPROFILE%\AppData\LocalLow\NVIDIA\PerDriverVersion\DXCache" "%USERPROFILE%\AppData\LocalLow\NVIDIA\PerDriverCache\DXCache" "%APPDATA%\NVIDIA\ComputeCache") do (
+    if exist "%%~C" del /f /s /q "%%~C\*" >nul 2>&1
+)
+
+Call :Color C "[28/50] " & Call :Color B "Clearing AMD shader cache..."
+echo.
+for %%C in (DxCache DxcCache GLCache VkCache) do (
+    if exist "%LOCALAPPDATA%\AMD\%%C" del /f /s /q "%LOCALAPPDATA%\AMD\%%C\*" >nul 2>&1
+)
+
+Call :Color C "[29/50] " & Call :Color B "Clearing Intel shader cache..."
+echo.
+if exist "%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache" del /f /s /q "%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache\*" >nul 2>&1
+
+:: ---------- Browsers - cache only, history, cookies and passwords are kept ----------
+Call :Color C "[30/50] " & Call :Color B "Clearing Chrome cache (all profiles)..."
+echo.
+call :clean_chromium "%LOCALAPPDATA%\Google\Chrome\User Data"
+
+Call :Color C "[31/50] " & Call :Color B "Clearing Edge cache (all profiles)..."
+echo.
+call :clean_chromium "%LOCALAPPDATA%\Microsoft\Edge\User Data"
+
+Call :Color C "[32/50] " & Call :Color B "Clearing Firefox cache..."
+echo.
+for /d %%P in ("%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*") do (
+    if exist "%%P\cache2" rd /s /q "%%P\cache2" >nul 2>&1
+    if exist "%%P\startupCache" rd /s /q "%%P\startupCache" >nul 2>&1
+)
+
+Call :Color C "[33/50] " & Call :Color B "Clearing Brave cache..."
+echo.
+call :clean_chromium "%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data"
+
+Call :Color C "[34/50] " & Call :Color B "Clearing Opera and Opera GX cache..."
+echo.
+call :clean_chromium "%LOCALAPPDATA%\Opera Software"
+call :clean_chromium "%APPDATA%\Opera Software"
+
+Call :Color C "[35/50] " & Call :Color B "Clearing Vivaldi cache..."
+echo.
+call :clean_chromium "%LOCALAPPDATA%\Vivaldi\User Data"
+
+:: ---------- Apps ----------
+Call :Color C "[36/50] " & Call :Color B "Clearing Teams cache..."
+echo.
+for %%C in ("Cache" "Code Cache" "GPUCache" "blob_storage" "tmp") do (
+    if exist "%APPDATA%\Microsoft\Teams\%%~C" del /f /s /q "%APPDATA%\Microsoft\Teams\%%~C\*" >nul 2>&1
+)
+if exist "%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams" del /f /s /q "%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\*" >nul 2>&1
+
+Call :Color C "[37/50] " & Call :Color B "Clearing Discord cache..."
+echo.
+for %%C in ("Cache" "Code Cache" "GPUCache") do (
+    if exist "%APPDATA%\discord\%%~C" del /f /s /q "%APPDATA%\discord\%%~C\*" >nul 2>&1
+)
+
+Call :Color C "[38/50] " & Call :Color B "Clearing Slack cache..."
+echo.
+for %%C in ("Cache" "Code Cache" "GPUCache") do (
+    if exist "%APPDATA%\Slack\%%~C" del /f /s /q "%APPDATA%\Slack\%%~C\*" >nul 2>&1
+)
+
+Call :Color C "[39/50] " & Call :Color B "Clearing Zoom logs..."
+echo.
+if exist "%APPDATA%\Zoom\logs" del /f /s /q "%APPDATA%\Zoom\logs\*" >nul 2>&1
+
+Call :Color C "[40/50] " & Call :Color B "Clearing Spotify cache..."
+echo.
+if exist "%LOCALAPPDATA%\Spotify\Storage" del /f /s /q "%LOCALAPPDATA%\Spotify\Storage\*" >nul 2>&1
+if exist "%LOCALAPPDATA%\Spotify\Data" del /f /s /q "%LOCALAPPDATA%\Spotify\Data\*" >nul 2>&1
+
+Call :Color C "[41/50] " & Call :Color B "Clearing Steam web cache, logs and dumps..."
+echo.
+for %%C in ("%LOCALAPPDATA%\Steam\htmlcache" "%ProgramFiles(x86)%\Steam\appcache\httpcache" "%ProgramFiles(x86)%\Steam\logs" "%ProgramFiles(x86)%\Steam\dumps") do (
+    if exist "%%~C" del /f /s /q "%%~C\*" >nul 2>&1
+)
+
+Call :Color C "[42/50] " & Call :Color B "Clearing Epic Games Launcher web cache and logs..."
+echo.
+for /d %%W in ("%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache*") do rd /s /q "%%W" >nul 2>&1
+if exist "%LOCALAPPDATA%\EpicGamesLauncher\Saved\Logs" del /f /s /q "%LOCALAPPDATA%\EpicGamesLauncher\Saved\Logs\*" >nul 2>&1
+
+Call :Color C "[43/50] " & Call :Color B "Clearing VS Code cache..."
+echo.
+for %%C in ("Cache" "CachedData" "Code Cache" "GPUCache" "logs") do (
+    if exist "%APPDATA%\Code\%%~C" del /f /s /q "%APPDATA%\Code\%%~C\*" >nul 2>&1
+)
+
+Call :Color C "[44/50] " & Call :Color B "Clearing Office add-in cache..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\Office\16.0\Wef" del /f /s /q "%LOCALAPPDATA%\Microsoft\Office\16.0\Wef\*" >nul 2>&1
+
+Call :Color C "[45/50] " & Call :Color B "Clearing OneDrive logs..."
+echo.
+if exist "%LOCALAPPDATA%\Microsoft\OneDrive\logs" del /f /s /q "%LOCALAPPDATA%\Microsoft\OneDrive\logs\*" >nul 2>&1
+
+Call :Color C "[46/50] " & Call :Color B "Clearing Java download cache..."
+echo.
+if exist "%USERPROFILE%\AppData\LocalLow\Sun\Java\Deployment\cache" del /f /s /q "%USERPROFILE%\AppData\LocalLow\Sun\Java\Deployment\cache\*" >nul 2>&1
+
+Call :Color C "[47/50] " & Call :Color B "Clearing NVIDIA app web cache..."
+echo.
+for %%C in ("%LOCALAPPDATA%\NVIDIA Corporation\NVIDIA app\CefCache" "%LOCALAPPDATA%\NVIDIA Corporation\NVIDIA GeForce Experience\CefCache") do (
+    if exist "%%~C" del /f /s /q "%%~C\*" >nul 2>&1
+)
+
+:: ---------- Leftover driver installers ----------
+Call :Color C "[48/50] " & Call :Color B "Removing NVIDIA driver installer leftovers..."
+echo.
+if exist "%SystemDrive%\NVIDIA" rd /s /q "%SystemDrive%\NVIDIA" >nul 2>&1
+if exist "%ProgramData%\NVIDIA Corporation\Downloader" del /f /s /q "%ProgramData%\NVIDIA Corporation\Downloader\*" >nul 2>&1
+
+Call :Color C "[49/50] " & Call :Color B "Removing AMD driver installer leftovers..."
+echo.
+if exist "%SystemDrive%\AMD" rd /s /q "%SystemDrive%\AMD" >nul 2>&1
+
+:: ---------- Recycle Bin ----------
+Call :Color C "[50/50] " & Call :Color B "Emptying Recycle Bin on all drives..."
+echo.
+powershell -NoProfile -Command "Clear-RecycleBin -Force -ErrorAction SilentlyContinue" >nul 2>&1
+
 echo.
 cleanmgr /sagerun:99
+for /f %%S in ('powershell -NoProfile -Command "[int]((Get-PSDrive $env:SystemDrive.Substring(0,1)).Free/1MB)"') do set "free_after=%%S"
+set /a freed=free_after-free_before
+echo Freed %freed% MB on %SystemDrive%
+goto :eof
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:clean_chromium
+:: Argument: a Chromium browser's User Data folder. Clears caches in every
+:: profile; history, cookies, passwords and extensions are not touched.
+if not exist "%~1" goto :eof
+for /d %%P in ("%~1\*") do (
+    for %%C in ("Cache" "Code Cache" "GPUCache") do (
+        if exist "%%P\%%~C" del /f /s /q "%%P\%%~C\*" >nul 2>&1
+    )
+)
+for %%C in ("ShaderCache" "GrShaderCache" "GraphiteDawnCache" "Crashpad\reports") do (
+    if exist "%~1\%%~C" del /f /s /q "%~1\%%~C\*" >nul 2>&1
+)
 goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_restore_point
 echo Creating a new Restore Point...
-for /f "tokens=* USEBACKQ" %%F IN (`time /t`) DO set "time=%%F"
-powershell.exe -Command "Checkpoint-Computer -Description 'System_Checkup_%time%' -RestorePointType 'MODIFY_SETTINGS'" >nul 2>&1
+for /f "tokens=* USEBACKQ" %%F IN (`time /t`) DO set "rp_time=%%F"
+set "rp_time=!rp_time::=_!"
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /t REG_DWORD /d 0 /f >nul 2>&1
+powershell.exe -NoProfile -Command ^
+  "try { Checkpoint-Computer -Description 'System_Checkup_%rp_time%' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop; exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }"
+set "rp_result=%errorlevel%"
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /f >nul 2>&1
+if not "%rp_result%"=="0" (
+    echo Failed to create Restore Point.
+    exit /b 1
+)
 echo Restore Point Created.
-goto :eof
+exit /b 0
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_chkdsk
 if "%drive%"=="2" (
@@ -1166,7 +1455,10 @@ if "%drive%"=="2" (
 goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_full_repair
-ipconfig /flushdns & sfc /scannow & dism /online /cleanup-image /restorehealth
+ipconfig /flushdns
+dism /online /cleanup-image /restorehealth
+sfc /scannow
+dism /online /cleanup-image /startcomponentcleanup
 call :do_chkdsk
 echo.
 start explorer.exe
@@ -1175,74 +1467,60 @@ pause>nul & shutdown -r -t 1
 exit
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_shortcut_clean
-set "tmpfile=%TEMP%\broken_shortcuts.txt"
-if exist "%tmpfile%" del /f /q "%tmpfile%"
-
+set "SC_OUT=%TEMP%\broken_shortcuts.txt"
+set "count=0"
+if exist "%SC_OUT%" del /f /q "%SC_OUT%"
 powershell -NoProfile -Command ^
     "$shell = New-Object -COM WScript.Shell;" ^
     "$locations = @(" ^
-    "  '$env:USERPROFILE\Desktop'," ^
-    "  '$env:PUBLIC\Desktop'," ^
-    "  '$env:APPDATA\Microsoft\Windows\Start Menu\Programs'," ^
-    "  '$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs'," ^
-    "  '$env:APPDATA\Microsoft\Internet Explorer\Quick Launch'" ^
+    "  $env:DESKTOP," ^
+    "  (Join-Path $env:PUBLIC 'Desktop')," ^
+    "  (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs')," ^
+    "  (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')," ^
+    "  (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch')" ^
     ");" ^
     "foreach ($loc in $locations) {" ^
-    "  if (Test-Path $loc) {" ^
-    "    Get-ChildItem -Path $loc -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {" ^
+    "  if (Test-Path -LiteralPath $loc) {" ^
+    "    Get-ChildItem -LiteralPath $loc -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {" ^
     "      try {" ^
     "        $target = $shell.CreateShortcut($_.FullName).TargetPath;" ^
-    "        if ($target -and !(Test-Path $target)) {" ^
-    "          $_.FullName | Out-File -Append -Encoding UTF8 '%tmpfile%'" ^
+    "        $root = '';" ^
+    "        if ($target) { $root = [IO.Path]::GetPathRoot($target) };" ^
+    "        if ($root -and -not $root.StartsWith('\\') -and (Test-Path -LiteralPath $root) -and -not (Test-Path -LiteralPath $target)) {" ^
+    "          Add-Content -LiteralPath $env:SC_OUT -Value $_.FullName -Encoding UTF8;" ^
+    "          Write-Host ('  [BROKEN] ' + $_.FullName)" ^
     "        }" ^
     "      } catch {}" ^
     "    }" ^
     "  }" ^
     "}"
-
-if not exist "%tmpfile%" (
+if not exist "%SC_OUT%" (
     echo No broken shortcuts found.
-    set count=0
     goto :eof
 )
-
-set count=0
-for /f "usebackq delims=" %%F in ("%tmpfile%") do (
-    echo   [BROKEN] %%F
-    set /a count+=1
-)
-
+for /f %%C in ('powershell -NoProfile -Command "@(Get-Content -LiteralPath $env:SC_OUT).Count"') do set "count=%%C"
 echo.
 echo Found %count% broken shortcut(s).
 echo.
-set /p confirm="Delete all broken shortcuts? (y/n): "
+set "confirm=" & set /p confirm="Delete all broken shortcuts? (y/n): "
 if /i not "%confirm%"=="y" (
-    del /f /q "%tmpfile%"
+    set "count=0"
+    del /f /q "%SC_OUT%"
     goto :eof
 )
-
-echo.
-for /f "usebackq delims=" %%F in ("%tmpfile%") do (
-    del /f /q "%%F" >nul 2>&1
-    echo   [DELETED] %%F
-)
-
-del /f /q "%tmpfile%"
+powershell -NoProfile -Command ^
+    "Get-Content -LiteralPath $env:SC_OUT | ForEach-Object {" ^
+    "  Remove-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue;" ^
+    "  if (Test-Path -LiteralPath $_) { Write-Host ('  [FAILED]  ' + $_) } else { Write-Host ('  [DELETED] ' + $_) }" ^
+    "}"
+del /f /q "%SC_OUT%"
 echo.
 goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :do_cpu_fix
-echo Windows Registry Editor Version 5.00>%temp%\CPU_fix.reg
-echo. >>%temp%\CPU_fix.reg
-echo [HKEY_CURRENT_USER\Software\Microsoft\input]>>%temp%\CPU_fix.reg
-echo "IsInputAppPreloadEnabled"=dword:00000000>>%temp%\CPU_fix.reg
-echo. >>%temp%\CPU_fix.reg
-echo [HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Dsh]>>%temp%\CPU_fix.reg
-echo "IsPrelaunchEnabled"=dword:00000000>>%temp%\CPU_fix.reg
-start %temp%\CPU_fix.reg
-echo Registry file opened. Accept the prompt, then press any key to continue...
-pause >nul
-del %temp%\CPU_fix.reg >nul 2>&1
+reg add "HKCU\Software\Microsoft\input" /v IsInputAppPreloadEnabled /t REG_DWORD /d 0 /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Dsh" /v IsPrelaunchEnabled /t REG_DWORD /d 0 /f >nul
+echo Explorer CPU registry fix applied.
 goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :Color
